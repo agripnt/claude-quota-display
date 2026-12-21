@@ -214,9 +214,11 @@ review, then `git tag vX.Y.Z && git push --tags`. CI builds and publishes
 |---|---|
 | Compiles on ESPHome 2026.12.2 | yes, 2026-12-20 (RAM 33.5 %, flash 34.9 %) |
 | Host tests: SHA-256 vectors, RFC 7636 PKCE vector, paste parsing, token record round-trip and torn-write rejection, token responses, usage parsing, countdowns | passing |
-| Pairs from scratch on hardware | **not yet** |
-| Survives reboot and a token refresh without a new login | **not yet** |
-| Numbers match claude.ai's usage page | **not yet** |
+| Pairs from scratch on hardware | yes, 2026-12-21 (erased unit; network upload refused, page locked after sign-in) |
+| Survives reboot and a token refresh without a new login | yes, 2026-12-21 (rotated token read back from flash across 3 reboots, 2 of them power cuts) |
+| Numbers match claude.ai's usage page | yes, 2026-12-21 (session and weekly; this account reports no per-model limits) |
+| Timezone change persists | yes, 2026-12-21 |
+| Re-pair, factory reset, error states, model row | **not yet** |
 | OTA from a GitHub release | **not yet** |
 
 ## Open items
