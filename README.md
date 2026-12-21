@@ -219,7 +219,7 @@ review, then `git tag vX.Y.Z && git push --tags`. CI builds and publishes
 | Numbers match claude.ai's usage page | yes, 2026-12-21 (session and weekly; this account reports no per-model limits) |
 | Timezone change persists | yes, 2026-12-21 |
 | Re-pair, factory reset, error states, model row | **not yet** |
-| OTA from a GitHub release | **not yet** |
+| OTA from a GitHub release | yes, 2026-12-21 (0.0.9 → v0.1.0 through the GitHub redirect; kept Wi-Fi and sign-in; new image marked good) |
 
 ## Open items
 
