@@ -48,12 +48,17 @@ class ClaudeQuota : public Component, public AsyncWebHandler {
   void setup() override;
   void loop() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
+  // Just ahead of ESPHome's WebServerOTAComponent (AFTER_WIFI), so this handler
+  // is registered first and answers POST /update before it can (see canHandle).
+  float get_setup_priority() const override { return setup_priority::AFTER_WIFI + 1.0f; }
 
   // ---- AsyncWebHandler (pairing / status pages) ----
   bool canHandle(AsyncWebServerRequest *request) const override;
   void handleRequest(AsyncWebServerRequest *request) override;
   bool isRequestHandlerTrivial() const override { return false; }
+  /// Firmware uploads to POST /update are swallowed here and refused in handleRequest.
+  void handleUpload(AsyncWebServerRequest *request, const std::string &filename, size_t index, uint8_t *data,
+                    size_t len, bool final) override {}
 
   // ---- actions (BOOT key, OTA hooks) ----
   /// Open the pairing pages for 15 minutes; the current sign-in keeps working until a new one succeeds.

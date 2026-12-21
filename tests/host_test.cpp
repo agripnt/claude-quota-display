@@ -189,6 +189,10 @@ static void test_usage() {
         UsageParse::OK);
   CHECK(u.has_session && u.has_weekly && u.session.pct == 3.0f && u.weekly.pct == 4.0f);
 
+  // numeric reset times: epoch seconds, or milliseconds scaled down
+  CHECK(parse_usage(R"({"five_hour":{"utilization":5,"resets_at":1794629400},"seven_day":{"utilization":6,"resets_at":1794629400000}})", u) == UsageParse::OK);
+  CHECK_EQ(u.session.resets_at, (int64_t) 1794629400);
+  CHECK_EQ(u.weekly.resets_at, (int64_t) 1794629400);
   CHECK(parse_usage("<html>", u) == UsageParse::BAD_JSON);
   CHECK(parse_usage("[]", u) == UsageParse::BAD_JSON);
   CHECK(parse_usage(R"({"error":{"type":"not_found"}})", u) == UsageParse::NO_WINDOWS);
@@ -202,6 +206,11 @@ static void test_display() {
   CHECK_EQ(parse_iso_utc("2026-11-14T09:40:00+0530"), (int64_t) 1794629400);
   CHECK_EQ(parse_iso_utc("unknown"), (int64_t) 0);
   CHECK_EQ(parse_iso_utc(nullptr), (int64_t) 0);
+  // out-of-range fields are rejected instead of overflowing
+  CHECK_EQ(parse_iso_utc("-2147483648-01-01T00:00:00Z"), (int64_t) 0);
+  CHECK_EQ(parse_iso_utc("99999-01-01T00:00:00Z"), (int64_t) 0);
+  CHECK_EQ(parse_iso_utc("2026-11-14T-1:10:00Z"), (int64_t) 0);
+  CHECK_EQ(parse_iso_utc("2026-11-14T04:10:00+99:00"), (int64_t) 0);
 
   int64_t now = 1794629400;
   CHECK_EQ(reset_text(0, now), std::string("--"));
@@ -210,6 +219,7 @@ static void test_display() {
   CHECK_EQ(reset_text(now + 30, now), std::string("resets in 1m"));
   CHECK_EQ(reset_text(now + 2 * 3600 + 14 * 60, now), std::string("resets in 2h 14m"));
   CHECK_EQ(reset_text(now + 3 * 86400 + 4 * 3600, now), std::string("resets in 3d 4h"));
+  CHECK_EQ(reset_text(now * 1000, now), std::string("resets in 400d 0h"));  // clamped, no int overflow
 
   CHECK_EQ(pct_text(-1), std::string("--%"));
   CHECK_EQ(pct_text(16.4f), std::string("16%"));

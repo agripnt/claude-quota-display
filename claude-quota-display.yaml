@@ -39,6 +39,11 @@ esphome:
     - priority: -100
       then:
         - script.execute: render
+        # Count finished manifest checks: the update entity publishes its state
+        # at the end of each successful check (the state alone cannot tell a new
+        # result from the last one, see the 6 h interval).
+        - lambda: |-
+            id(fw_update).add_on_state_callback([]() { id(fw_checks)++; });
 
 esp32:
   board: esp32-c6-devkitc-1
@@ -75,6 +80,11 @@ wifi:
   # open setup portal off the air during short router outages.
   ap:
     ap_timeout: 10min
+  # ESPHome reboots after 15 min offline by default unless a phone is on the
+  # hotspot, which would take the hotspot and its QR down 5 min after they
+  # appear. Keep the hotspot up instead; the device keeps retrying the saved
+  # network in the meantime.
+  reboot_timeout: 0s
   on_connect:
     - script.execute: render
   on_disconnect:
@@ -110,8 +120,12 @@ ota:
           id: lbl_hint
           text: "Updating firmware..."
           hidden: false
+      # The download then blocks the main loop until reboot, so draw now.
+      - lambda: lv_refr_now(nullptr);
     on_error:
-      - lambda: id(claude).set_paused(false);
+      - lambda: |-
+          id(claude).set_paused(false);
+          id(claude).pause_for(0);
       - lvgl.label.update:
           id: lbl_hint
           hidden: true
@@ -170,6 +184,12 @@ globals:
   - id: last_qr
     type: std::string
   - id: boot_stage          # 0 = short press, 1 = re-pair, 2 = factory reset
+    type: int
+    initial_value: "0"
+  - id: fw_checks           # firmware manifest checks finished since boot
+    type: int
+    initial_value: "0"
+  - id: fw_checks_start
     type: int
     initial_value: "0"
 
@@ -452,15 +472,20 @@ interval:
                 condition:
                   lambda: return !id(claude).busy();
                 then:
+                  - lambda: id(fw_checks_start) = id(fw_checks);
                   - component.update: fw_update
+                  # The manifest fetch runs in its own task. Wait for it to
+                  # publish; a failed check never publishes, so the timeout
+                  # (over 3 redirects x 15 s) covers it.
                   - wait_until:
                       condition:
-                        lambda: return id(fw_update).state != update::UPDATE_STATE_UNKNOWN;
-                      timeout: 60s
-                  - delay: 30s           # the manifest fetch runs in its own task
+                        lambda: return id(fw_checks) != id(fw_checks_start);
+                      timeout: 90s
                   - if:
                       condition:
-                        lambda: return id(fw_update).state == update::UPDATE_STATE_AVAILABLE;
+                        lambda: |-
+                          return id(fw_checks) != id(fw_checks_start) &&
+                                 id(fw_update).state == update::UPDATE_STATE_AVAILABLE;
                       then:
                         - update.perform:
                             id: fw_update
@@ -536,7 +561,7 @@ lvgl:
             text_color: 0x9AA4AE
         - label:
             id: lbl_session_reset
-            x: 112
+            x: 120
             y: 32
             text: "--"
             text_color: 0x6B7580
@@ -571,7 +596,7 @@ lvgl:
             text_color: 0x9AA4AE
         - label:
             id: lbl_weekly_reset
-            x: 112
+            x: 120
             y: 80
             text: "--"
             text_color: 0x6B7580
@@ -603,11 +628,17 @@ lvgl:
             id: lbl_model_name
             x: 8
             y: 128
+            # One line, ending before the countdowns at x 120: "Weekly Sonnet"
+            # (~106 px) fits; longer names end in "...". DOT needs a fixed height,
+            # or the label wraps instead.
+            width: 110
+            height: 18
+            long_mode: DOT
             text: "Weekly model"
             text_color: 0x9AA4AE
         - label:
             id: lbl_model_reset
-            x: 112
+            x: 120
             y: 128
             text: ""
             text_color: 0x6B7580

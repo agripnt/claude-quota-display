@@ -47,6 +47,12 @@ support. Know these before giving one to anyone.
    is signed in. Anyone nearby could then join it and point the device at
    another network. That would stop the display working, but it would not
    expose the token: the portal never shows it, and calls to Anthropic stay TLS-verified.
+   ESPHome's captive portal also accepts firmware uploads (`POST /update`),
+   on the hotspot and, because this firmware keeps its web pages up, on the
+   home network. This firmware turns that upload off and refuses every
+   `POST /update` with a 403 on both networks, since new firmware could read
+   the token from flash. (In ESPHome's safe mode the upload handler is never
+   started at all.)
 6. **The local pages have no password.** Anyone on the same Wi-Fi can open
    `http://<device>/`. When the device is signed in, that page shows only "signed
    in" and a timezone picker: no token, no email. The sign-in form is open only
@@ -55,8 +61,8 @@ support. Know these before giving one to anyone.
    because the PKCE verifier never leaves the device. Form posts carrying
    another site's `Origin` are rejected by ESPHome's origin guard. The page
    narrows ESPHome's default `Access-Control-Allow-Origin: *` to itself, and it
-   answers only `Host` headers that are an IP address or a `.local` name, which
-   blocks DNS-rebinding pages. All of this was checked in the ESPHome 2026.12.2
+   answers only `Host` headers that are an IPv4 address or the device's own
+   `.local` name, which blocks DNS-rebinding pages. All of this was checked in the ESPHome 2026.12.2
    source, not yet on hardware.
 7. **Refresh tokens rotate.** Each refresh returns a new refresh token and
    invalidates the old one. The device saves the new one immediately (see
@@ -176,8 +182,9 @@ ESPHome 2026.12.2 (the version CI pins).
 esphome run claude-quota-display.yaml --device /dev/cu.usbmodem*
 ```
 
-There is no network OTA on purpose. After the first USB flash, updates come
-only from GitHub Releases. For development, either flash over USB or point the
+There is no network OTA on purpose: no `ota: esphome`, and the web upload that
+`captive_portal` brings in is disabled and blocked (see risk 5). After the
+first USB flash, updates come only from GitHub Releases. For development, either flash over USB or point the
 device at a local manifest:
 
 ```bash

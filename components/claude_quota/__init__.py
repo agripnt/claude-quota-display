@@ -81,6 +81,10 @@ async def to_code(config):
     esp32.include_builtin_idf_component("esp_http_client")
     esp32.request_tls()
     esp32.require_certificate_bundle()
+    # captive_portal auto-loads ota.web_server. Turn its upload off outside the
+    # captive portal; ClaudeQuota::canHandle also claims POST /update first, which
+    # covers the hotspot, where ESPHome allows uploads even with this define.
+    cg.add_define("USE_WEBSERVER_OTA_DISABLED")
 
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)

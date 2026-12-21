@@ -364,7 +364,11 @@ static int64_t json_time(JsonVariantConst v) {
     return parse_iso_utc(v.as<const char *>());
   if (v.is<double>()) {
     double d = v.as<double>();
-    return d > 0 ? (int64_t) d : 0;
+    if (!(d > 0) || d > 1e15)
+      return 0;
+    if (d > 1e11)
+      d /= 1000;  // epoch milliseconds
+    return (int64_t) d;
   }
   return 0;
 }
@@ -481,7 +485,8 @@ int64_t parse_iso_utc(const char *s) {
   int y, mo, d, h, mi, sec = 0;
   if (sscanf(s, "%d-%d-%d%*1[T ]%d:%d:%d", &y, &mo, &d, &h, &mi, &sec) < 5)
     return 0;
-  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 60)
+  if (y < 1970 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 ||
+      sec < 0 || sec > 60)
     return 0;
   // days from civil (Howard Hinnant)
   y -= mo <= 2;
@@ -500,6 +505,8 @@ int64_t parse_iso_utc(const char *s) {
           om = oh % 100;
           oh /= 100;
         }
+        if (oh < 0 || oh > 23 || om < 0 || om > 59)
+          return 0;
         int off = oh * 3600 + om * 60;
         t += (s[p] == '-') ? off : -off;
       }
@@ -516,6 +523,8 @@ std::string reset_text(int64_t reset_ts, int64_t now) {
   if (left <= 0)
     return "resetting";
   char b[32];
+  if (left > 400LL * 86400)
+    left = 400LL * 86400;  // no real window is that long; keeps the int below safe
   int m = (int) ((left + 59) / 60);
   if (m >= 48 * 60)
     snprintf(b, sizeof(b), "resets in %dd %dh", m / 1440, (m % 1440) / 60);

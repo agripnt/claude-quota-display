@@ -6,7 +6,9 @@
 #   - the build job (which runs pip, ESP-IDF, git and font downloads) has a
 #     read-only token and no persisted credentials; only the small publish job
 #     can write, and it runs no third-party code beyond `gh`;
-#   - actions are pinned by commit SHA.
+#   - actions are pinned by commit SHA;
+#   - a tag must point at a commit on main (protected), and publishing waits
+#     for approval in the "release" environment (see RELEASING.md).
 name: release
 
 on:
@@ -30,6 +32,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0             # full history for the main-ancestry check
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
@@ -46,6 +49,9 @@ jobs:
             v="${GITHUB_REF_NAME#v}"
             # The version ends up in a C++ string literal and in URLs.
             [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad tag: ${GITHUB_REF_NAME}"; exit 1; }
+            # Only reviewed code ships: the tagged commit must be on main.
+            git merge-base --is-ancestor "${GITHUB_SHA}" origin/main ||
+              { echo "tag ${GITHUB_REF_NAME} is not on main"; exit 1; }
           else
             v="0.0.0-ci${GITHUB_RUN_NUMBER}-dev"   # "-dev": never auto-updates
           fi
@@ -100,6 +106,9 @@ jobs:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
+    # Required reviewer set on this environment in the repo settings: every
+    # device installs what this job publishes.
+    environment: release
     permissions:
       contents: write
     steps:

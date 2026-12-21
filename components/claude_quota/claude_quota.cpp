@@ -12,6 +12,9 @@
 #include "tz.h"
 
 #include <ArduinoJson.h>
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_random.h>
@@ -228,6 +231,11 @@ void ClaudeQuota::load_timezone_() {
 void ClaudeQuota::apply_timezone_(int index, bool save) {
   if (index < 0 || (size_t) index >= cqcore::TIMEZONE_COUNT)
     return;
+  if (save) {
+    Lock l(this->mu_);
+    if (index == this->tz_index_)
+      return;  // unchanged: no flash write
+  }
   const auto &z = cqcore::TIMEZONES[index];
 #ifdef USE_TIME_TIMEZONE
   time::ParsedTimezone tz{};
@@ -610,6 +618,9 @@ void ClaudeQuota::do_exchange_(const std::string &code, const std::string &state
     case O::OK:
       this->have_tokens_ = true;
       this->auth_expired_ = false;
+      // Possibly another account: drop the previous one's numbers.
+      this->usage_ = cqcore::Usage{};
+      this->usage_time_ = 0;
       this->pairing_requested_ = false;
       this->session_valid_ = false;
       this->pair_message_ = saved ? "Signed in. The display will show your usage in a few seconds."
@@ -636,8 +647,16 @@ void ClaudeQuota::do_exchange_(const std::string &code, const std::string &state
       this->pair_message_ = "Sign-in failed (" + summary + "). Tap \"Sign in with Claude\" again for a fresh code.";
       break;
   }
-  if (o != O::OK)
-    this->status_ = this->have_tokens_ ? Status::STARTING : (this->auth_expired_ ? Status::AUTH_EXPIRED : Status::NOT_PAIRED);
+  if (o != O::OK) {
+    if (this->have_tokens_) {
+      // The current sign-in still works: poll now so the screen shows its real
+      // state instead of "Loading..." until the next scheduled poll.
+      this->status_ = Status::STARTING;
+      this->poll_now_.store(true);
+    } else {
+      this->status_ = this->auth_expired_ ? Status::AUTH_EXPIRED : Status::NOT_PAIRED;
+    }
+  }
   this->version_++;
 }
 
@@ -809,6 +828,13 @@ void ClaudeQuota::ensure_session_() {
 // Accept only Host headers that name the device directly (an IPv4 literal,
 // optionally with a port, or an mDNS name), so a DNS-rebinding page under some
 // other hostname cannot pass the same-origin check.
+static bool is_ipv4_literal(const std::string &h) {
+  unsigned a, b, c, d;
+  char tail;
+  return sscanf(h.c_str(), "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &tail) == 4 && a < 256 && b < 256 && c < 256 &&
+         d < 256 && h.find_first_not_of("0123456789.") == std::string::npos;
+}
+
 static bool host_ok(AsyncWebServerRequest *request) {
   auto host = request->get_header("Host");
   if (!host.has_value() || host->empty() || host->size() > 64)
@@ -817,20 +843,30 @@ static bool host_ok(AsyncWebServerRequest *request) {
   size_t colon = h.find(':');
   if (colon != std::string::npos)
     h.resize(colon);
-  bool ipv4 = !h.empty();
-  for (char c : h)
-    ipv4 &= (c >= '0' && c <= '9') || c == '.';
-  if (ipv4)
+  if (is_ipv4_literal(h))
     return true;
-  return h.size() > 6 && h.compare(h.size() - 6, 6, ".local") == 0;
+  // Only this device's own mDNS name, not any *.local (some networks run a
+  // real DNS zone under .local).
+  std::string own = App.get_name() + ".local";
+  return h.size() == own.size() && std::equal(h.begin(), h.end(), own.begin(), [](char x, char y) {
+           return tolower((unsigned char) x) == tolower((unsigned char) y);
+         });
 }
 
 bool ClaudeQuota::canHandle(AsyncWebServerRequest *request) const {
-  // Only on the home network; the captive portal owns the hotspot.
-  if (!this->wifi_up_.load() || !host_ok(request))
-    return false;
   char buf[AsyncWebServerRequest::URL_BUF_SIZE];
   StringRef url = request->url_to(buf);
+  // captive_portal compiles in ESPHome's web firmware upload (POST /update),
+  // which takes unauthenticated firmware on the hotspot and, because this
+  // component keeps port 80 open, on the home network too. New firmware could
+  // read the token from flash. The first handler that accepts a request gets
+  // it, and this one is registered before the upload handler, so claim every
+  // POST /update here, on any network and under any Host, and refuse it.
+  if (request->method() == HTTP_POST && url == "/update")
+    return true;
+  // Everything else only on the home network; the captive portal owns the hotspot.
+  if (!this->wifi_up_.load() || !host_ok(request))
+    return false;
   if (request->method() == HTTP_GET)
     return url == "/";
   if (request->method() == HTTP_POST)
@@ -897,7 +933,7 @@ std::string ClaudeQuota::render_home_() {
          "code Claude shows you and come back to this tab. If the Claude app opens instead, long-press the button "
          "and open it in the browser.</p>"
          "<h2>2. Paste the code</h2><form method=post action=/pair>"
-         "<textarea name=code rows=3 required autocomplete=off autocapitalize=off autocorrect=off spellcheck=false "
+         "<textarea name=code rows=3 maxlength=800 required autocomplete=off autocapitalize=off autocorrect=off spellcheck=false "
          "placeholder='Paste the code here'></textarea><button>Finish sign-in</button></form>";
   } else {
     if (!this->pair_message_.empty() && !this->pair_message_error_)
@@ -927,6 +963,14 @@ std::string ClaudeQuota::render_home_() {
 void ClaudeQuota::handleRequest(AsyncWebServerRequest *request) {
   char buf[AsyncWebServerRequest::URL_BUF_SIZE];
   StringRef url = request->url_to(buf);
+
+  if (url == "/update") {
+    ESP_LOGW(TAG, "Refused a network firmware upload");
+    auto *res = request->beginResponse(403, "text/plain", "Network firmware upload is disabled.");
+    res->addHeader("Connection", "close");
+    request->send(res);
+    return;
+  }
 
   if (request->method() == HTTP_GET) {
     std::string body;
@@ -1007,7 +1051,9 @@ bool ClaudeQuota::show_qr() const {
     case Status::NO_WIFI:
       return this->ap_active_view_;
     case Status::WAITING_TIME:
-      return false;
+      // A BOOT press still shows the address, so a network that blocks NTP
+      // can be diagnosed from the page.
+      return this->pairing_view_;
     default:
       return this->pairing_view_ || this->auth_expired_view_;
   }
@@ -1029,6 +1075,8 @@ std::string ClaudeQuota::qr_title() const {
       return "Signing in...";
     case Status::NOT_PAIRED:
       return "Sign in to Claude";
+    case Status::WAITING_TIME:
+      return "Syncing clock";
     default:
       return "Sign in again";
   }
@@ -1042,6 +1090,8 @@ std::string ClaudeQuota::qr_body() const {
       return "Retrying. To change\nWi-Fi, scan to join\n" + this->ap_ssid_view_;
     case Status::SIGNING_IN:
       return "Almost done.\nCheck your phone.";
+    case Status::WAITING_TIME:
+      return "No clock yet: is\nNTP blocked? Page:\nhttp://" + this->ip_view_ + "/";
     default:
       return "Scan with your\nphone, or open\nhttp://" + this->ip_view_ + "/";
   }
