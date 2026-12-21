@@ -1,0 +1,638 @@
+# Claude quota display — standalone (no Home Assistant)
+#
+# Waveshare ESP32-C6-Touch-LCD-1.47: ESP32-C6FH8 (8 MB flash, no PSRAM),
+# JD9853 172x320 SPI LCD, AXS5106L I2C touch, native USB.
+#
+# The device signs in to Claude itself (OAuth PKCE, manual code paste, the same
+# flow as stevengoossensB/ha-claude-usage) and polls the plan-usage endpoint.
+# Nothing secret is compiled in: Wi-Fi comes from the setup hotspot, the
+# sign-in from the pairing page, and updates from public GitHub Releases.
+# Read README.md for the risks before giving one of these to anyone.
+
+substitutions:
+  name: claude-quota
+  friendly_name: Claude Quota Display
+  # Release version, set by CI from the git tag (esphome -s version X.Y.Z ...).
+  version: "0.0.0-dev"
+  github_repo: agripnt/claude-quota-display
+  manifest_url: https://github.com/${github_repo}/releases/latest/download/manifest.json
+  default_timezone: America/Chicago
+  log_level: INFO          # DEBUG logs the raw usage JSON (no secrets in it)
+  # Bar colour thresholds (%)
+  warn_pct: "60"
+  crit_pct: "85"
+  # Backlight
+  active_brightness: "0.8"
+  dim_brightness: "0.35"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  name_add_mac_suffix: true       # one firmware, many units: claude-quota-a1b2c3
+  project:
+    name: agripnt.claude-quota-display
+    version: ${version}
+  on_boot:
+    - priority: -100
+      then:
+        - script.execute: render
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: esp32c6
+  flash_size: 8MB
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [claude_quota]
+  # AXS5106L touch driver — not in ESPHome. Pinned to a reviewed commit.
+  - source:
+      type: git
+      url: https://github.com/widget/esphome-components
+      ref: 008c3f80521cba72a42f9d112c2d5228b8b18a8e
+    components: [axs5106]
+
+logger:
+  level: ${log_level}
+
+# No `api:` (no shared key, nothing to pair with Home Assistant), no
+# `web_server:` (would expose entities), no `ota: esphome` (unauthenticated
+# LAN flashing). Updates come only from the signed-off GitHub release.
+
+wifi:
+  # No credentials here: the first-boot hotspot's captive portal saves them.
+  # With no SSID compiled in, ESPHome keys the saved network by a constant, so
+  # it survives firmware updates.
+  ap: {}                         # open hotspot named after the device; only up while offline
+  on_connect:
+    - script.execute: render
+  on_disconnect:
+    - script.execute: render
+
+captive_portal:
+
+mdns:
+
+safe_mode:                       # marks a boot good after 60 s; with rollback, a bad update reverts
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: CST6CDT,M3.2.0,M11.1.0   # replaced at boot by the setup page's choice
+    on_time_sync:
+      - script.execute: render
+
+http_request:
+  verify_ssl: true
+  timeout: 15s
+
+ota:
+  - platform: http_request
+    id: ota_http
+    on_begin:
+      - lambda: id(claude).set_paused(true);
+      - lvgl.label.update:
+          id: lbl_hint
+          text: "Updating firmware..."
+          hidden: false
+    on_error:
+      - lambda: id(claude).set_paused(false);
+      - lvgl.label.update:
+          id: lbl_hint
+          hidden: true
+
+update:
+  - platform: http_request
+    id: fw_update
+    name: Firmware
+    source: ${manifest_url}
+    update_interval: never        # checked from the interval below, between polls
+    on_update_available:
+      - lambda: id(claude).pause_for(600000);
+      - wait_until:
+          condition:
+            lambda: return !id(claude).busy();
+          timeout: 60s
+      - update.perform:
+          id: fw_update
+
+button:
+  - platform: factory_reset
+    id: factory_reset_btn
+    internal: true
+
+claude_quota:
+  id: claude
+  user_agent: "claude-quota-display/${version} (ESP32-C6; +https://github.com/${github_repo})"
+  default_timezone: ${default_timezone}
+  update_interval: 5min
+  on_change:
+    - script.execute: render
+
+# ---------------------------------------------------------------- hardware --
+
+spi:
+  clk_pin: GPIO1
+  mosi_pin: GPIO2
+
+i2c:
+  sda: GPIO18
+  scl: GPIO19
+  frequency: 400kHz
+  scan: false
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO23
+    frequency: 1000Hz
+
+light:
+  - platform: monochromatic
+    id: display_backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 250ms
+    internal: true
+
+globals:
+  - id: showing_qr          # page last shown, so render only switches on change
+    type: int
+    initial_value: "-1"
+  - id: last_qr
+    type: std::string
+  - id: boot_stage          # 0 = short press, 1 = re-pair, 2 = factory reset
+    type: int
+    initial_value: "0"
+
+binary_sensor:
+  # BOOT key: tap wakes the screen; hold 3 s to sign in again; hold 10 s to
+  # erase Wi-Fi and sign-in. Read only (strapping pin).
+  - platform: gpio
+    id: boot_key
+    internal: true
+    pin:
+      number: GPIO9
+      inverted: true
+      mode: INPUT_PULLUP
+      ignore_strapping_warning: true
+    filters:
+      - delayed_on: 10ms
+    on_press:
+      - globals.set:
+          id: boot_stage
+          value: "0"
+      - script.execute: wake
+      - script.execute: boot_hold
+    on_release:
+      - script.stop: boot_hold
+      - lambda: |-
+          int st = id(boot_stage);
+          id(boot_stage) = 0;
+          if (st == 1) {
+            id(claude).start_pairing();
+          } else if (st == 2) {
+            id(claude).sign_out();
+            id(factory_reset_btn).press();
+          }
+      - lvgl.label.update:
+          id: lbl_hint
+          hidden: true
+
+display:
+  # JD9853: no ESPHome model, and the generic ST7789V init left the panel
+  # blank/garbled. CUSTOM model + the vendor's register load (Waveshare's demo,
+  # as posted in lovyan03/LovyanGFX#746). The 172-wide glass sits 34 px into
+  # the 240-wide RAM.
+  - platform: mipi_spi
+    id: lcd
+    model: CUSTOM
+    cs_pin: GPIO14
+    dc_pin:
+      number: GPIO15
+      ignore_strapping_warning: true
+    reset_pin: GPIO22
+    data_rate: 40MHz
+    spi_mode: MODE0
+    color_order: RGB     # measured: BGR showed orange and red as blue
+    color_depth: 16
+    invert_colors: true
+    # Landscape is set here, not with lvgl rotation: with rotation the 34 px
+    # offset stayed on the wrong axis (picture 34 px too high, junk strip below).
+    dimensions:
+      width: 320
+      height: 172
+      offset_width: 0
+      offset_height: 34
+    transform:
+      swap_xy: true
+      mirror_x: true
+      mirror_y: false
+    update_interval: never
+    init_sequence:
+      - [0x11]
+      - delay 120ms
+      - [0xDF, 0x98, 0x53]
+      - [0xB2, 0x23]
+      - [0xB7, 0x00, 0x47, 0x00, 0x6F]
+      - [0xBB, 0x1C, 0x1A, 0x55, 0x73, 0x63, 0xF0]
+      - [0xC0, 0x44, 0xA4]
+      - [0xC1, 0x16]
+      - [0xC3, 0x7D, 0x07, 0x14, 0x06, 0xCF, 0x71, 0x72, 0x77]
+      - [0xC4, 0x00, 0x00, 0xA0, 0x79, 0x0B, 0x0A, 0x16, 0x79, 0x0B, 0x0A, 0x16, 0x82]
+      - [0xC8, 0x3F, 0x32, 0x29, 0x29, 0x27, 0x2B, 0x27, 0x28, 0x28, 0x26, 0x25, 0x17, 0x12, 0x0D, 0x04, 0x00,
+               0x3F, 0x32, 0x29, 0x29, 0x27, 0x2B, 0x27, 0x28, 0x28, 0x26, 0x25, 0x17, 0x12, 0x0D, 0x04, 0x00]
+      - [0xD0, 0x04, 0x06, 0x6B, 0x0F, 0x00]
+      - [0xD7, 0x00, 0x30]
+      - [0xE6, 0x14]
+      - [0xDE, 0x01]
+      - [0xB7, 0x03, 0x13, 0xEF, 0x35, 0x35]
+      - [0xC1, 0x14, 0x15, 0xC0]
+      - [0xC2, 0x06, 0x3A]
+      - [0xC4, 0x72, 0x12]
+      - [0xBE, 0x00]
+      - [0xDE, 0x02]
+      - [0xE5, 0x00, 0x02, 0x00]
+      - [0xE5, 0x01, 0x02, 0x00]
+      - [0xDE, 0x00]
+      - [0x35, 0x00]
+      - [0xDE, 0x02]
+      - [0xE5, 0x00, 0x02, 0x00]
+      - [0xDE, 0x00]
+
+touchscreen:
+  - platform: axs5106
+    id: touch
+    interrupt_pin: GPIO21
+    reset_pin: GPIO20
+    calibration:
+      x_min: 0
+      x_max: 172
+      y_min: 0
+      y_max: 320
+    transform:           # touch only wakes the screen, so this is not tuned
+      swap_xy: true
+      mirror_x: true
+      mirror_y: false
+    on_release:
+      - script.execute: wake
+
+font:
+  - file: "gfonts://Roboto@700"
+    id: pct_font
+    size: 26
+    glyphs: "0123456789%-"
+
+# ----------------------------------------------------------------- logic --
+
+script:
+  - id: wake
+    then:
+      - lambda: lv_display_trigger_activity(nullptr);   # restart the dim timer
+      - light.turn_on:
+          id: display_backlight
+          brightness: ${active_brightness}
+
+  - id: boot_hold
+    then:
+      - delay: 3s
+      - globals.set:
+          id: boot_stage
+          value: "1"
+      - lvgl.label.update:
+          id: lbl_hint
+          text: "Let go: sign in again\nKeep holding: erase all"
+          hidden: false
+      - delay: 7s
+      - globals.set:
+          id: boot_stage
+          value: "2"
+      - lvgl.label.update:
+          id: lbl_hint
+          text: "Let go to erase Wi-Fi\nand sign-in"
+          text_color: 0xF44336
+
+  # Redraw everything from the component's state. Cheap; runs on any change
+  # and every 30 s for the countdowns.
+  - id: render
+    mode: queued
+    max_runs: 2
+    then:
+      - if:
+          condition:
+            lambda: return id(claude).show_qr();
+          then:
+            - if:
+                condition:
+                  lambda: return id(claude).qr_text() != id(last_qr);
+                then:
+                  - lambda: id(last_qr) = id(claude).qr_text();
+                  - lvgl.qrcode.update:
+                      id: qr
+                      text: !lambda return id(last_qr);
+            - lvgl.label.update:
+                id: lbl_qr_title
+                text: !lambda return id(claude).qr_title();
+            - lvgl.label.update:
+                id: lbl_qr_body
+                text: !lambda return id(claude).qr_body();
+            - if:
+                condition:
+                  lambda: return id(showing_qr) != 1;
+                then:
+                  - globals.set:
+                      id: showing_qr
+                      value: "1"
+                  - lvgl.page.show: qr_page
+          else:
+            - if:
+                condition:
+                  lambda: return id(showing_qr) != 0;
+                then:
+                  - globals.set:
+                      id: showing_qr
+                      value: "0"
+                  - lvgl.page.show: main_page
+      - lvgl.label.update:
+          id: lbl_clock
+          text: !lambda |-
+            std::string p = id(claude).problem_text();
+            if (!p.empty()) return p;
+            auto t = id(sntp_time).now();
+            if (!t.is_valid()) return std::string("--:--");
+            return cqcore::clock_text(t.hour, t.minute);
+          text_color: !lambda |-
+            return lv_color_hex(id(claude).problem_text().empty() ? 0xE0E0E0 : id(claude).status_color());
+      - lvgl.label.update:
+          id: lbl_status
+          text: !lambda return id(claude).status_icon();
+          text_color: !lambda return lv_color_hex(id(claude).status_color());
+      # Row 0: session
+      - lvgl.label.update:
+          id: lbl_session_pct
+          text: !lambda return cqcore::pct_text(id(claude).row_pct(0));
+          text_color: !lambda return lv_color_hex(cqcore::pct_color(id(claude).row_pct(0), ${warn_pct}, ${crit_pct}));
+      - lvgl.label.update:
+          id: lbl_session_reset
+          text: !lambda return id(claude).row_reset(0);
+      - lvgl.bar.update:
+          id: bar_session
+          value: !lambda "return (int) std::min(100.0f, std::max(0.0f, id(claude).row_pct(0)));"
+          indicator:
+            bg_color: !lambda return lv_color_hex(cqcore::pct_color(id(claude).row_pct(0), ${warn_pct}, ${crit_pct}));
+      # Row 1: weekly (all models)
+      - lvgl.label.update:
+          id: lbl_weekly_pct
+          text: !lambda return cqcore::pct_text(id(claude).row_pct(1));
+          text_color: !lambda return lv_color_hex(cqcore::pct_color(id(claude).row_pct(1), ${warn_pct}, ${crit_pct}));
+      - lvgl.label.update:
+          id: lbl_weekly_reset
+          text: !lambda return id(claude).row_reset(1);
+      - lvgl.bar.update:
+          id: bar_weekly
+          value: !lambda "return (int) std::min(100.0f, std::max(0.0f, id(claude).row_pct(1)));"
+          indicator:
+            bg_color: !lambda return lv_color_hex(cqcore::pct_color(id(claude).row_pct(1), ${warn_pct}, ${crit_pct}));
+      # Row 2: model-scoped weekly limits, cycling every 5 s when there are several
+      - lvgl.label.update:
+          id: lbl_model_name
+          text: !lambda return id(claude).row_label(2);
+      - lvgl.label.update:
+          id: lbl_model_pct
+          text: !lambda return cqcore::pct_text(id(claude).row_pct(2));
+          text_color: !lambda return lv_color_hex(cqcore::pct_color(id(claude).row_pct(2), ${warn_pct}, ${crit_pct}));
+      - lvgl.label.update:
+          id: lbl_model_reset
+          text: !lambda return id(claude).row_reset(2);
+      - lvgl.bar.update:
+          id: bar_model
+          value: !lambda "return (int) std::min(100.0f, std::max(0.0f, id(claude).row_pct(2)));"
+          indicator:
+            bg_color: !lambda return lv_color_hex(cqcore::pct_color(id(claude).row_pct(2), ${warn_pct}, ${crit_pct}));
+
+interval:
+  - interval: 30s
+    then:
+      - script.execute: render
+  - interval: 5s
+    then:
+      - lambda: id(claude).next_model();
+      - script.execute: render
+  # Firmware check: every 6 h, starting 3 min after boot, between usage polls
+  # (no PSRAM: one TLS session at a time).
+  - interval: 6h
+    startup_delay: 3min
+    then:
+      - lambda: id(claude).pause_for(120000);
+      - wait_until:
+          condition:
+            lambda: return !id(claude).busy();
+          timeout: 60s
+      - component.update: fw_update
+
+# --------------------------------------------------------------------- UI --
+
+lvgl:
+  displays: [lcd]
+  touchscreens: [touch]
+  buffer_size: 25%
+  color_depth: 16
+  bg_color: 0x101418
+  default_font: montserrat_14
+
+  on_idle:
+    - timeout: 60s
+      then:
+        - light.turn_on:
+            id: display_backlight
+            brightness: ${dim_brightness}
+
+  top_layer:
+    widgets:
+      - label:
+          id: lbl_hint
+          align: BOTTOM_MID
+          y: -6
+          hidden: true
+          text: ""
+          text_align: CENTER
+          text_color: 0xFFFFFF
+          bg_color: 0x2A3038
+          bg_opa: COVER
+          radius: 6
+          pad_all: 6
+
+  pages:
+    - id: main_page
+      scrollable: false
+      widgets:
+        # --- header ---
+        - label:
+            x: 8
+            y: 4
+            text: "Claude"
+            text_font: montserrat_16
+            text_color: 0xD97757
+        - label:
+            id: lbl_clock
+            align: TOP_MID
+            y: 4
+            text: "--:--"
+            text_font: montserrat_16
+            text_color: 0xE0E0E0
+        - label:
+            id: lbl_status
+            align: TOP_RIGHT
+            x: -8
+            y: 4
+            text: ""
+            text_color: 0x6B7580
+
+        # --- Session (5h) ---
+        - label:
+            x: 8
+            y: 32
+            text: "Session (5h)"
+            text_color: 0x9AA4AE
+        - label:
+            id: lbl_session_reset
+            x: 112
+            y: 32
+            text: "--"
+            text_color: 0x6B7580
+        - label:
+            id: lbl_session_pct
+            align: TOP_RIGHT
+            x: -8
+            y: 26
+            text: "--%"
+            text_font: pct_font
+            text_color: 0xE0E0E0
+        - bar:
+            id: bar_session
+            x: 8
+            y: 58
+            width: 304
+            height: 10
+            min_value: 0
+            max_value: 100
+            value: 0
+            radius: 5
+            bg_color: 0x2A3038
+            indicator:
+              radius: 5
+              bg_color: 0x4CAF50
+
+        # --- Weekly (all) ---
+        - label:
+            x: 8
+            y: 80
+            text: "Weekly (all)"
+            text_color: 0x9AA4AE
+        - label:
+            id: lbl_weekly_reset
+            x: 112
+            y: 80
+            text: "--"
+            text_color: 0x6B7580
+        - label:
+            id: lbl_weekly_pct
+            align: TOP_RIGHT
+            x: -8
+            y: 74
+            text: "--%"
+            text_font: pct_font
+            text_color: 0xE0E0E0
+        - bar:
+            id: bar_weekly
+            x: 8
+            y: 106
+            width: 304
+            height: 10
+            min_value: 0
+            max_value: 100
+            value: 0
+            radius: 5
+            bg_color: 0x2A3038
+            indicator:
+              radius: 5
+              bg_color: 0x4CAF50
+
+        # --- Weekly, per model (cycles) ---
+        - label:
+            id: lbl_model_name
+            x: 8
+            y: 128
+            text: "Weekly model"
+            text_color: 0x9AA4AE
+        - label:
+            id: lbl_model_reset
+            x: 112
+            y: 128
+            text: ""
+            text_color: 0x6B7580
+        - label:
+            id: lbl_model_pct
+            align: TOP_RIGHT
+            x: -8
+            y: 122
+            text: "--%"
+            text_font: pct_font
+            text_color: 0xE0E0E0
+        - bar:
+            id: bar_model
+            x: 8
+            y: 154
+            width: 304
+            height: 10
+            min_value: 0
+            max_value: 100
+            value: 0
+            radius: 5
+            bg_color: 0x2A3038
+            indicator:
+              radius: 5
+              bg_color: 0x4CAF50
+
+    - id: qr_page
+      scrollable: false
+      widgets:
+        - obj:
+            x: 5
+            y: 5
+            width: 162
+            height: 162
+            bg_color: 0xFFFFFF
+            border_width: 0
+            radius: 4
+            pad_all: 0
+            scrollable: false
+            widgets:
+              - qrcode:
+                  id: qr
+                  align: CENTER
+                  size: 150
+                  light_color: 0xFFFFFF
+                  dark_color: 0x000000
+                  text: "http://0.0.0.0/"
+        - label:
+            id: lbl_qr_title
+            x: 176
+            y: 10
+            width: 140
+            text: ""
+            text_font: montserrat_16
+            text_color: 0xD97757
+            long_mode: WRAP
+        - label:
+            id: lbl_qr_body
+            x: 176
+            y: 40
+            width: 140
+            text: ""
+            text_color: 0xE0E0E0
+            long_mode: WRAP

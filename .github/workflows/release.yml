@@ -1,0 +1,95 @@
+# Build the firmware for a v* tag and publish it as a GitHub Release with the
+# manifest.json that devices poll (update: platform http_request).
+#
+# Devices install whatever "latest" release carries, so only tag after the
+# independent review in RELEASING.md.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # create the release
+    env:
+      ESPHOME_VERSION: "2026.12.2"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ESPHome
+        run: pip install "esphome==${ESPHOME_VERSION}"
+
+      - name: Version from tag
+        id: v
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-ci.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compile
+        run: esphome -s version "${{ steps.v.outputs.version }}" -s github_repo "${GITHUB_REPOSITORY}" compile claude-quota-display.yaml
+
+      - name: Host tests
+        run: tests/run.sh
+
+      - name: Package
+        id: pkg
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          b=.esphome/build/claude-quota/build
+          mkdir -p dist
+          cp "$b/firmware.factory.bin" "dist/claude-quota-display-${VERSION}.factory.bin"
+          cp "$b/firmware.ota.bin"     "dist/claude-quota-display-${VERSION}.ota.bin"
+          md5=$(md5sum "dist/claude-quota-display-${VERSION}.ota.bin" | cut -d' ' -f1)
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}"
+          python3 - "$VERSION" "$md5" "$base" <<'PY' > dist/manifest.json
+          import json, sys
+          version, md5, base = sys.argv[1:4]
+          print(json.dumps({
+              "name": "Claude Quota Display",
+              "version": version,
+              "new_install_prompt_erase": True,
+              "builds": [{
+                  "chipFamily": "ESP32-C6",
+                  "parts": [{"path": f"{base}/claude-quota-display-{version}.factory.bin", "offset": 0}],
+                  "ota": {
+                      "path": f"{base}/claude-quota-display-{version}.ota.bin",
+                      "md5": md5,
+                      "release_url": base.replace("/download/", "/tag/"),
+                      "summary": f"Claude Quota Display {version}",
+                  },
+              }],
+          }, indent=2))
+          PY
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/manifest.json
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+
+      - name: Keep artifacts (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/
