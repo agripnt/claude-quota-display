@@ -26,7 +26,9 @@ substitutions:
   crit_pct: "85"
   # Backlight
   active_brightness: "0.8"
-  dim_brightness: "0.35"
+  # After 60 s without touch the backlight goes to this. Same as active by
+  # default (the screen stays bright); lower it, e.g. "0.35", to dim.
+  dim_brightness: "0.8"
 
 esphome:
   name: ${name}

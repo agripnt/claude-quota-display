@@ -148,8 +148,9 @@ linger.
 | Offline / rate limited | Last numbers kept, amber icon, "Offline" / "Rate limited" in the header |
 | Endpoint changed | Red ⚠, "Endpoint changed" in the header |
 
-Bars are green below 60 %, amber from 60 %, red from 85 %. The screen dims after
-60 s; a tap or BOOT brings it back.
+Bars are green below 60 %, amber from 60 %, red from 85 %. The screen stays at
+full brightness; build with `-s dim_brightness 0.35` to dim it after 60 s
+without a touch (a tap or BOOT brings it back).
 
 **BOOT key:** tap to wake. Hold **3 s** and let go to sign in again (the old
 sign-in keeps working until the new one succeeds). Hold **10 s** to erase Wi-Fi
