@@ -29,7 +29,6 @@ static const char *const SLOT_KEYS[2] = {"tok_a", "tok_b"};
 
 static constexpr uint32_t PAIRING_WINDOW_MS = 15 * 60 * 1000;
 static constexpr uint32_t SESSION_MAX_AGE_MS = 30 * 60 * 1000;
-static constexpr int64_t REFRESH_MARGIN_S = 300;
 static constexpr int64_t TIME_VALID_AFTER = 1700000000;  // 2023-11
 static constexpr size_t MAX_BODY = 32 * 1024;
 static constexpr uint32_t OFFLINE_RETRY_MS = 60 * 1000;
@@ -685,7 +684,7 @@ bool ClaudeQuota::do_refresh_() {
 void ClaudeQuota::do_poll_() {
   int64_t now = ::time(nullptr);
   bool refreshed = false;
-  if (this->tokens_.access_token.empty() || this->tokens_.expires_at - now < REFRESH_MARGIN_S) {
+  if (this->tokens_.access_token.empty() || this->tokens_.expires_at - now < (int64_t) this->refresh_margin_s_) {
     if (!this->do_refresh_())
       return;
     refreshed = true;
@@ -813,6 +812,12 @@ void ClaudeQuota::send_page_(AsyncWebServerRequest *request, int code, const std
 #endif
   page += ". This page never shows or sends your Claude password or tokens.</p></body></html>";
   auto *res = request->beginResponse(code, "text/html; charset=utf-8", page);
+  // ESPHome adds "Access-Control-Allow-Origin: *" to every response; narrow it
+  // to this device so other sites cannot read the page.
+  std::string origin = "http://";
+  auto host = request->get_header("Host");
+  origin += host.has_value() ? host.value() : std::string("invalid");
+  res->addHeader("Access-Control-Allow-Origin", origin.c_str());
   res->addHeader("Cache-Control", "no-store");
   res->addHeader("Referrer-Policy", "no-referrer");
   res->addHeader("X-Frame-Options", "DENY");

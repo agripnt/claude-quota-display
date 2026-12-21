@@ -19,6 +19,7 @@ CONF_USER_AGENT = "user_agent"
 CONF_SCOPES = "scopes"
 CONF_DEFAULT_TIMEZONE = "default_timezone"
 CONF_ON_CHANGE = "on_change"
+CONF_REFRESH_MARGIN = "refresh_margin"
 
 # Keep in sync with tz.h
 TIMEZONES = [
@@ -62,6 +63,9 @@ CONFIG_SCHEMA = cv.Schema(
             cv.positive_time_period_milliseconds,
             cv.Range(min=cv.TimePeriod(seconds=60)),
         ),
+        cv.Optional(CONF_REFRESH_MARGIN, default="5min"): cv.All(
+            cv.positive_time_period_seconds, cv.Range(min=cv.TimePeriod(seconds=60))
+        ),
         cv.Optional(CONF_DEFAULT_TIMEZONE, default="America/Chicago"): cv.one_of(
             *TIMEZONES
         ),
@@ -85,6 +89,7 @@ async def to_code(config):
     cg.add(var.set_user_agent(config[CONF_USER_AGENT]))
     cg.add(var.set_scopes(config[CONF_SCOPES]))
     cg.add(var.set_update_interval(config[CONF_UPDATE_INTERVAL]))
+    cg.add(var.set_refresh_margin(config[CONF_REFRESH_MARGIN]))
     cg.add(var.set_default_timezone(config[CONF_DEFAULT_TIMEZONE]))
     for conf in config.get(CONF_ON_CHANGE, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)

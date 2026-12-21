@@ -18,6 +18,9 @@ substitutions:
   manifest_url: https://github.com/${github_repo}/releases/latest/download/manifest.json
   default_timezone: America/Chicago
   log_level: INFO          # DEBUG logs the raw usage JSON (no secrets in it)
+  # Refresh the access token when it has less than this left. Testing only:
+  # -s refresh_margin 24h forces a refresh (and a token rotation) on every poll.
+  refresh_margin: 5min
   # Bar colour thresholds (%)
   warn_pct: "60"
   crit_pct: "85"
@@ -89,6 +92,10 @@ time:
 http_request:
   verify_ssl: true
   timeout: 15s
+  # GitHub release assets redirect to a signed URL of ~930 characters; the
+  # 512-byte defaults cannot hold that request line.
+  buffer_size_rx: 2048
+  buffer_size_tx: 2048
 
 ota:
   - platform: http_request
@@ -130,6 +137,7 @@ claude_quota:
   user_agent: "claude-quota-display/${version} (ESP32-C6; +https://github.com/${github_repo})"
   default_timezone: ${default_timezone}
   update_interval: 5min
+  refresh_margin: ${refresh_margin}
   on_change:
     - script.execute: render
 
@@ -424,15 +432,23 @@ interval:
       - script.execute: render
   # Firmware check: every 6 h, starting 3 min after boot, between usage polls
   # (no PSRAM: one TLS session at a time).
+  # Builds whose version contains "-dev" never check, so a USB test build is
+  # not replaced by the latest release mid-test.
   - interval: 6h
     startup_delay: 3min
     then:
-      - lambda: id(claude).pause_for(120000);
-      - wait_until:
+      - if:
           condition:
-            lambda: return !id(claude).busy();
-          timeout: 60s
-      - component.update: fw_update
+            lambda: return std::string("${version}").find("-dev") != std::string::npos;
+          then:
+            - logger.log: "Development build: skipping the firmware check"
+          else:
+            - lambda: id(claude).pause_for(120000);
+            - wait_until:
+                condition:
+                  lambda: return !id(claude).busy();
+                timeout: 60s
+            - component.update: fw_update
 
 # --------------------------------------------------------------------- UI --
 

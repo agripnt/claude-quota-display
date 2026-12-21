@@ -38,6 +38,7 @@ class ClaudeQuota : public Component, public AsyncWebHandler {
   void set_user_agent(const char *ua) { this->user_agent_ = ua; }
   void set_scopes(const char *s) { this->scopes_ = s; }
   void set_update_interval(uint32_t ms) { this->update_interval_ms_ = ms; }
+  void set_refresh_margin(uint32_t s) { this->refresh_margin_s_ = s; }
   void set_default_timezone(const char *id) { this->default_tz_ = id; }
   void set_base(web_server_base::WebServerBase *base) { this->base_ = base; }
   void add_on_change_callback(std::function<void()> &&cb) { this->callbacks_.push_back(std::move(cb)); }
@@ -135,6 +136,7 @@ class ClaudeQuota : public Component, public AsyncWebHandler {
   const char *scopes_{"user:profile user:inference"};
   const char *default_tz_{"America/Chicago"};
   uint32_t update_interval_ms_{300000};
+  uint32_t refresh_margin_s_{300};
   std::vector<std::function<void()>> callbacks_;
 
   // guarded by mu_

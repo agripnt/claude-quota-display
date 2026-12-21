@@ -46,8 +46,10 @@ support. Know these before giving one to anyone.
    in" and a timezone picker: no token, no email. The sign-in form is open only
    while the device is unpaired, the sign-in has expired, or for 15 minutes
    after a 3-second BOOT press. A pasted code is useless to an eavesdropper
-   because the PKCE verifier never leaves the device. Cross-site form posts are
-   rejected by ESPHome's origin check.
+   because the PKCE verifier never leaves the device. Form posts carrying
+   another site's `Origin` are rejected by ESPHome's origin guard (checked in
+   the 2026.12.2 source, not yet on hardware), and the page narrows ESPHome's
+   default `Access-Control-Allow-Origin: *` to itself.
 7. **Refresh tokens rotate.** Each refresh returns a new refresh token and
    invalidates the old one. The device saves the new one immediately (see
    [Token storage](#token-storage)), but if power is cut in the second between
