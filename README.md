@@ -37,19 +37,27 @@ support. Know these before giving one to anyone.
    latest release of this repository is (MD5-checked, rolled back if it fails to
    boot). Whoever can publish releases here can run code on a device that holds
    someone's Claude token. Protect the repo, tag only reviewed builds
-   ([RELEASING.md](RELEASING.md)), and use a protected tag rule.
-5. **The setup hotspot is open.** While it has no Wi-Fi, the device runs an open
-   hotspot with ESPHome's captive portal, so anyone nearby could point it at
-   another network. It holds no secret while it is in that state.
+   ([RELEASING.md](RELEASING.md)), and use a protected tag rule. The release
+   workflow builds with a read-only token, publishes from a separate job, and
+   pins its actions by SHA. The ESPHome pip install is version-pinned but not
+   hash-pinned, and its dependencies are not pinned at all.
+5. **The setup hotspot is open.** With no Wi-Fi saved, the device runs an open
+   hotspot with ESPHome's captive portal. After setup, the same hotspot comes
+   back whenever the home Wi-Fi has been gone for 10 minutes, while the device
+   is signed in. Anyone nearby could then join it and point the device at
+   another network. That would stop the display working, but it would not
+   expose the token: the portal never shows it, and calls to Anthropic stay TLS-verified.
 6. **The local pages have no password.** Anyone on the same Wi-Fi can open
    `http://<device>/`. When the device is signed in, that page shows only "signed
    in" and a timezone picker: no token, no email. The sign-in form is open only
    while the device is unpaired, the sign-in has expired, or for 15 minutes
    after a 3-second BOOT press. A pasted code is useless to an eavesdropper
    because the PKCE verifier never leaves the device. Form posts carrying
-   another site's `Origin` are rejected by ESPHome's origin guard (checked in
-   the 2026.12.2 source, not yet on hardware), and the page narrows ESPHome's
-   default `Access-Control-Allow-Origin: *` to itself.
+   another site's `Origin` are rejected by ESPHome's origin guard. The page
+   narrows ESPHome's default `Access-Control-Allow-Origin: *` to itself, and it
+   answers only `Host` headers that are an IP address or a `.local` name, which
+   blocks DNS-rebinding pages. All of this was checked in the ESPHome 2026.12.2
+   source, not yet on hardware.
 7. **Refresh tokens rotate.** Each refresh returns a new refresh token and
    invalidates the old one. The device saves the new one immediately (see
    [Token storage](#token-storage)), but if power is cut in the second between
@@ -114,8 +122,13 @@ keeps a single entry write atomic across power loss. Access tokens are reused
 until 5 minutes before expiry, so a refresh (and a flash write) happens only a
 few times a day.
 
-The device never retries an older, already-rotated refresh token: OAuth servers
-may treat that as token theft and revoke the whole sign-in.
+The device does not fall back to the older slot's refresh token when the newest
+one is rejected. OAuth servers may treat reuse of a rotated token as theft and
+revoke the whole sign-in. One case remains: if a refresh times out after the
+server has already rotated the token, the device retries with the token it
+has, which by then is the old one. That shows up as **Sign in again**. After a
+new sign-in, the other slot is erased, so a previous account's token does not
+linger.
 
 ## Screen
 

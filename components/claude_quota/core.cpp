@@ -319,6 +319,8 @@ TokenOutcome parse_token_response(int status, const std::string &body, int64_t n
     const char *refresh = doc["refresh_token"] | (const char *) nullptr;
     out.refresh_token = (refresh != nullptr && *refresh) ? std::string(refresh) : old_refresh;
     double expires_in = doc["expires_in"].is<double>() ? doc["expires_in"].as<double>() : 3600.0;
+    if (!(expires_in >= 600))  // also catches NaN; a tiny lifetime would refresh (and rotate) every poll
+      expires_in = 600;
     out.expires_at = now + (int64_t) expires_in;
     return out.refresh_token.empty() ? TokenOutcome::REJECTED : TokenOutcome::OK;
   }

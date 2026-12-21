@@ -1,13 +1,17 @@
-# Build the firmware for a v* tag and publish it as a GitHub Release with the
-# manifest.json that devices poll (update: platform http_request).
+# Build the firmware for a vX.Y.Z tag and publish it as a GitHub Release with
+# the manifest.json that devices poll (update: platform http_request).
 #
-# Devices install whatever "latest" release carries, so only tag after the
-# independent review in RELEASING.md.
+# Every device installs whatever the "latest" release carries, so:
+#   - tag only after the independent review in RELEASING.md;
+#   - the build job (which runs pip, ESP-IDF, git and font downloads) has a
+#     read-only token and no persisted credentials; only the small publish job
+#     can write, and it runs no third-party code beyond `gh`;
+#   - actions are pinned by commit SHA.
 name: release
 
 on:
   push:
-    tags: ["v*.*.*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]   # no -rc/-beta tags: those would become "latest"
   workflow_dispatch: {}
 
 permissions:
@@ -17,13 +21,17 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write   # create the release
+      contents: read
     env:
       ESPHOME_VERSION: "2026.12.2"
+    outputs:
+      version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
 
@@ -33,11 +41,15 @@ jobs:
       - name: Version from tag
         id: v
         run: |
+          set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            v="${GITHUB_REF_NAME#v}"
+            # The version ends up in a C++ string literal and in URLs.
+            [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad tag: ${GITHUB_REF_NAME}"; exit 1; }
           else
-            echo "version=0.0.0-ci.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            v="0.0.0-ci${GITHUB_RUN_NUMBER}-dev"   # "-dev": never auto-updates
           fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Compile
         run: esphome -s version "${{ steps.v.outputs.version }}" -s github_repo "${GITHUB_REPOSITORY}" compile claude-quota-display.yaml
@@ -46,7 +58,6 @@ jobs:
         run: tests/run.sh
 
       - name: Package
-        id: pkg
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
@@ -79,17 +90,29 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS)
           cat dist/manifest.json
 
-      - name: Publish release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
-
-      - name: Keep artifacts (manual runs)
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: firmware
           path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: firmware
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag

@@ -2,6 +2,7 @@
 
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/hal.h"
 #include "esphome/components/web_server_base/web_server_base.h"
 
 #include "core.h"
@@ -111,7 +112,7 @@ class ClaudeQuota : public Component, public AsyncWebHandler {
 
   // ---- persistence ----
   void load_tokens_();
-  bool save_tokens_(cqcore::TokenSet &t, uint32_t signout_gen);
+  bool save_tokens_(cqcore::TokenSet &t, uint32_t signout_gen, bool erase_other);
   void erase_tokens_();
   void load_timezone_();
   void apply_timezone_(int index, bool save);
@@ -164,13 +165,19 @@ class ClaudeQuota : public Component, public AsyncWebHandler {
   // worker-owned
   cqcore::TokenSet tokens_;
   int active_slot_{0};  // 0 none, 1 = tok_a newest, 2 = tok_b newest
-  uint32_t next_poll_ms_{0};
+  uint32_t sched_at_ms_{0};     // wrap-safe: due when millis() - sched_at_ms_ >= sched_delay_ms_
+  uint32_t sched_delay_ms_{0};
+  void schedule_(uint32_t delay_ms) {
+    this->sched_at_ms_ = millis();
+    this->sched_delay_ms_ = delay_ms;
+  }
   uint32_t backoff_ms_{0};
 
   std::atomic<bool> wifi_up_{false};
   std::atomic<bool> busy_{false};
   std::atomic<bool> paused_{false};
   std::atomic<uint32_t> pause_until_ms_{0};
+  std::atomic<bool> pause_active_{false};
   std::atomic<bool> poll_now_{false};
   std::atomic<uint32_t> signout_gen_{0};
 

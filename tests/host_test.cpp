@@ -132,6 +132,9 @@ static void test_token_response() {
   CHECK(o == TokenOutcome::OK);
   CHECK_EQ(t.refresh_token, std::string("OLD"));
   CHECK_EQ(t.expires_at, (int64_t) 4600);
+  CHECK(parse_token_response(200, R"({"access_token":"A","refresh_token":"R","expires_in":0})", 1000, "", t, true) ==
+        TokenOutcome::OK);
+  CHECK_EQ(t.expires_at, (int64_t) 1600);  // floored at 600 s
   CHECK(parse_token_response(200, "{}", 0, "", t, true) == TokenOutcome::REJECTED);
   CHECK(parse_token_response(200, "not json", 0, "", t, true) == TokenOutcome::TRANSIENT);
   CHECK(parse_token_response(400, R"({"error":"invalid_grant"})", 0, "", t, true) == TokenOutcome::INVALID_GRANT);

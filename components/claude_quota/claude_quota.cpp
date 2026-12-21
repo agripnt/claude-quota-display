@@ -36,6 +36,15 @@ static constexpr uint32_t OFFLINE_RETRY_MAX_MS = 15 * 60 * 1000;
 static constexpr uint32_t RATE_LIMIT_MAX_MS = 60 * 60 * 1000;
 static constexpr uint32_t AUTH_RETRY_MS = 30 * 60 * 1000;
 
+class BusyGuard {
+ public:
+  explicit BusyGuard(std::atomic<bool> &b) : b_(b) { b_.store(true); }
+  ~BusyGuard() { b_.store(false); }
+
+ private:
+  std::atomic<bool> &b_;
+};
+
 class Lock {
  public:
   explicit Lock(SemaphoreHandle_t m) : m_(m) { xSemaphoreTake(m_, portMAX_DELAY); }
@@ -154,7 +163,7 @@ void ClaudeQuota::load_tokens_() {
 // boot and the previous slot is used; NVS itself also keeps single-entry writes
 // atomic. Rotated refresh tokens make the old copy stale, so this runs the
 // moment a token response arrives, before anything else uses it.
-bool ClaudeQuota::save_tokens_(cqcore::TokenSet &t, uint32_t signout_gen) {
+bool ClaudeQuota::save_tokens_(cqcore::TokenSet &t, uint32_t signout_gen, bool erase_other) {
   Lock l(this->nvs_mu_);
   if (signout_gen != this->signout_gen_.load()) {
     ESP_LOGW(TAG, "Signed out during the request; not saving the new tokens");
@@ -169,6 +178,12 @@ bool ClaudeQuota::save_tokens_(cqcore::TokenSet &t, uint32_t signout_gen) {
     err = nvs_set_blob(h, SLOT_KEYS[target - 1], blob.data(), blob.size());
     if (err == ESP_OK)
       err = nvs_commit(h);
+    // After a new sign-in the other slot may hold a different account's
+    // still-valid token: remove it once the new record is safely committed.
+    if (err == ESP_OK && erase_other) {
+      nvs_erase_key(h, SLOT_KEYS[2 - target]);
+      nvs_commit(h);
+    }
     nvs_close(h);
   }
   std::fill(blob.begin(), blob.end(), 0);
@@ -278,7 +293,10 @@ void ClaudeQuota::sign_out() {
   this->version_++;
 }
 
-void ClaudeQuota::pause_for(uint32_t ms) { this->pause_until_ms_.store(millis() + ms); }
+void ClaudeQuota::pause_for(uint32_t ms) {
+  this->pause_until_ms_.store(millis() + ms);
+  this->pause_active_.store(true);
+}
 
 void ClaudeQuota::request_update() {
   this->poll_now_.store(true);
@@ -360,8 +378,10 @@ void ClaudeQuota::loop() {
       this->usage_time_view_ = this->usage_time_;
     }
   }
-  if (wake_worker && this->worker_ != nullptr)
+  if (wake_worker && this->worker_ != nullptr) {
+    this->poll_now_.store(true);  // poll as soon as Wi-Fi is back
     xTaskNotifyGive(this->worker_);
+  }
 
   Status sv = conn ? s : (setup ? Status::WIFI_SETUP : Status::NO_WIFI);
   bool changed = v != this->seen_version_ || sv != this->status_view_ || pairing != this->pairing_view_ ||
@@ -403,7 +423,13 @@ void ClaudeQuota::worker_loop_() {
     if (!this->wifi_up_.load())
       continue;
     uint32_t now_ms = millis();
-    if (this->paused_.load() || !after(now_ms, this->pause_until_ms_.load()))
+    // busy_ is raised before the pause check and held for the whole job, so a
+    // caller that sets a pause and then waits for !busy() never overlaps a
+    // request from here (one TLS session at a time: no PSRAM).
+    BusyGuard busy(this->busy_);
+    if (this->pause_active_.load() && after(now_ms, this->pause_until_ms_.load()))
+      this->pause_active_.store(false);
+    if (this->paused_.load() || this->pause_active_.load())
       continue;
     if (::time(nullptr) < TIME_VALID_AFTER) {
       this->set_status_(Status::WAITING_TIME);
@@ -435,7 +461,7 @@ void ClaudeQuota::worker_loop_() {
       this->set_status_(authx ? Status::AUTH_EXPIRED : Status::NOT_PAIRED);
       continue;
     }
-    if (this->poll_now_.exchange(false) || after(now_ms, this->next_poll_ms_))
+    if (this->poll_now_.exchange(false) || now_ms - this->sched_at_ms_ >= this->sched_delay_ms_)
       this->do_poll_();
   }
 }
@@ -456,16 +482,13 @@ ClaudeQuota::HttpResp ClaudeQuota::https_(bool post, const char *url, const char
   cfg.event_handler = [](esp_http_client_event_t *e) -> esp_err_t {
     if (e->event_id == HTTP_EVENT_ON_HEADER && e->header_key != nullptr && e->header_value != nullptr &&
         strcasecmp(e->header_key, "retry-after") == 0)
-      static_cast<HttpResp *>(e->user_data)->retry_after = atoi(e->header_value);
+      static_cast<HttpResp *>(e->user_data)->retry_after = std::max(0, std::min(3600, atoi(e->header_value)));
     return ESP_OK;
   };
 
-  this->busy_.store(true);
   esp_http_client_handle_t c = esp_http_client_init(&cfg);
-  if (c == nullptr) {
-    this->busy_.store(false);
+  if (c == nullptr)
     return r;
-  }
   esp_http_client_set_header(c, "User-Agent", this->user_agent_);
   esp_http_client_set_header(c, "Accept", "application/json");
   if (content_type != nullptr)
@@ -492,6 +515,12 @@ ClaudeQuota::HttpResp ClaudeQuota::https_(bool post, const char *url, const char
         r.body.append(buf, n);
       }
       std::memset(buf, 0, sizeof(buf));
+      // A body cut off mid-read is a transport error, not a changed endpoint.
+      if (!r.truncated && (n < 0 || !esp_http_client_is_complete_data_received(c))) {
+        ESP_LOGW(TAG, "HTTPS %s: response incomplete (HTTP %d)", url, r.status);
+        wipe(r.body);
+        r.status = 0;
+      }
     }
   }
   if (err != ESP_OK)
@@ -499,7 +528,6 @@ ClaudeQuota::HttpResp ClaudeQuota::https_(bool post, const char *url, const char
   esp_http_client_close(c);
   esp_http_client_cleanup(c);
   wipe(auth);
-  this->busy_.store(false);
   return r;
 }
 
@@ -559,12 +587,17 @@ void ClaudeQuota::do_exchange_(const std::string &code, const std::string &state
   wipe(json);
 
   bool saved = false;
+  if (o == cqcore::TokenOutcome::OK && gen != this->signout_gen_.load()) {
+    // Signed out (BOOT key) while the exchange was in flight: drop the result.
+    o = cqcore::TokenOutcome::REJECTED;
+    summary = "signed out meanwhile";
+  }
   if (o == cqcore::TokenOutcome::OK) {
-    saved = this->save_tokens_(t, gen);
+    saved = this->save_tokens_(t, gen, true);
     wipe(this->tokens_.access_token);
     wipe(this->tokens_.refresh_token);
     this->tokens_ = t;
-    this->next_poll_ms_ = millis();
+    this->schedule_(0);
     this->backoff_ms_ = 0;
   }
   wipe(t.access_token);
@@ -631,7 +664,8 @@ bool ClaudeQuota::do_refresh_() {
       wipe(t.refresh_token);
       return false;
     }
-    this->save_tokens_(t, gen);  // first, before the new access token is used
+    if (!this->save_tokens_(t, gen, false))  // first, before the new access token is used
+      ESP_LOGW(TAG, "Rotated refresh token is in RAM only; a power cut now needs a new sign-in");
     wipe(this->tokens_.access_token);
     wipe(this->tokens_.refresh_token);
     this->tokens_ = t;
@@ -655,21 +689,21 @@ bool ClaudeQuota::do_refresh_() {
   if (o == O::RATE_LIMITED) {
     this->backoff_ms_ = std::min<uint32_t>(this->backoff_ms_ ? this->backoff_ms_ * 2 : this->update_interval_ms_,
                                            RATE_LIMIT_MAX_MS);
-    this->next_poll_ms_ = millis() + std::max<uint32_t>(this->backoff_ms_, retry_after * 1000u);
+    this->schedule_(std::max<uint32_t>(this->backoff_ms_, retry_after * 1000u));
     this->set_status_(Status::RATE_LIMITED);
     return false;
   }
   if (o == O::TRANSIENT) {
     this->backoff_ms_ = std::min<uint32_t>(this->backoff_ms_ ? this->backoff_ms_ * 2 : OFFLINE_RETRY_MS,
                                            OFFLINE_RETRY_MAX_MS);
-    this->next_poll_ms_ = millis() + this->backoff_ms_;
+    this->schedule_(this->backoff_ms_);
     this->set_status_(Status::OFFLINE);
     return false;
   }
   // Other 4xx (a WAF page, a changed endpoint): keep the tokens, show the
   // sign-in QR, and keep trying slowly in case it clears.
   ESP_LOGW(TAG, "Refresh failed (%s); keeping tokens, retrying in 30 min", summary.c_str());
-  this->next_poll_ms_ = millis() + AUTH_RETRY_MS;
+  this->schedule_(AUTH_RETRY_MS);
   Lock l(this->mu_);
   if (status == 404) {
     this->status_ = Status::ENDPOINT_CHANGED;
@@ -698,7 +732,7 @@ void ClaudeQuota::do_poll_() {
                  r.body.c_str() + i);
       cqcore::Usage u;
       auto p = cqcore::parse_usage(r.body, u);
-      this->next_poll_ms_ = millis() + this->update_interval_ms_;
+      this->schedule_(this->update_interval_ms_);
       this->backoff_ms_ = 0;
       if (p == cqcore::UsageParse::OK) {
         this->publish_usage_(u, ::time(nullptr));
@@ -725,7 +759,7 @@ void ClaudeQuota::do_poll_() {
       continue;
     }
     if (r.status == 401 || r.status == 403) {
-      this->next_poll_ms_ = millis() + AUTH_RETRY_MS;
+      this->schedule_(AUTH_RETRY_MS);
       Lock l(this->mu_);
       this->auth_expired_ = true;
       this->status_ = Status::AUTH_EXPIRED;
@@ -733,20 +767,20 @@ void ClaudeQuota::do_poll_() {
       return;
     }
     if (r.status == 404 || r.status == 410 || (r.status == 200 && r.truncated)) {
-      this->next_poll_ms_ = millis() + this->update_interval_ms_;
+      this->schedule_(this->update_interval_ms_);
       this->set_status_(Status::ENDPOINT_CHANGED);
       return;
     }
     if (r.status == 429) {
       this->backoff_ms_ = std::min<uint32_t>(this->backoff_ms_ ? this->backoff_ms_ * 2 : this->update_interval_ms_,
                                              RATE_LIMIT_MAX_MS);
-      this->next_poll_ms_ = millis() + std::max<uint32_t>(this->backoff_ms_, r.retry_after * 1000u);
+      this->schedule_(std::max<uint32_t>(this->backoff_ms_, r.retry_after * 1000u));
       this->set_status_(Status::RATE_LIMITED);
       return;
     }
     this->backoff_ms_ =
         std::min<uint32_t>(this->backoff_ms_ ? this->backoff_ms_ * 2 : OFFLINE_RETRY_MS, OFFLINE_RETRY_MAX_MS);
-    this->next_poll_ms_ = millis() + this->backoff_ms_;
+    this->schedule_(this->backoff_ms_);
     this->set_status_(Status::OFFLINE);
     return;
   }
@@ -772,9 +806,28 @@ void ClaudeQuota::ensure_session_() {
   this->session_valid_ = true;
 }
 
+// Accept only Host headers that name the device directly (an IPv4 literal,
+// optionally with a port, or an mDNS name), so a DNS-rebinding page under some
+// other hostname cannot pass the same-origin check.
+static bool host_ok(AsyncWebServerRequest *request) {
+  auto host = request->get_header("Host");
+  if (!host.has_value() || host->empty() || host->size() > 64)
+    return false;
+  std::string h = *host;
+  size_t colon = h.find(':');
+  if (colon != std::string::npos)
+    h.resize(colon);
+  bool ipv4 = !h.empty();
+  for (char c : h)
+    ipv4 &= (c >= '0' && c <= '9') || c == '.';
+  if (ipv4)
+    return true;
+  return h.size() > 6 && h.compare(h.size() - 6, 6, ".local") == 0;
+}
+
 bool ClaudeQuota::canHandle(AsyncWebServerRequest *request) const {
   // Only on the home network; the captive portal owns the hotspot.
-  if (!this->wifi_up_.load())
+  if (!this->wifi_up_.load() || !host_ok(request))
     return false;
   char buf[AsyncWebServerRequest::URL_BUF_SIZE];
   StringRef url = request->url_to(buf);
@@ -898,19 +951,15 @@ void ClaudeQuota::handleRequest(AsyncWebServerRequest *request) {
   // POST /pair
   std::string pasted = request->arg("code");
   std::string code, state;
-  bool notify = false;
+  bool notify = false, closed = false;
   {
     Lock l(this->mu_);
-    if (!this->pairing_open_()) {
-      wipe(pasted);
-      this->send_page_(request, 403,
-                       "<p class='msg err'>Sign-in is closed because this display is already signed in. Hold the "
-                       "BOOT button for 3 seconds to open it again.</p>",
-                       false);
-      return;
-    }
-    this->pair_message_error_ = true;
-    if (this->exchange_pending_ || this->status_ == Status::SIGNING_IN) {
+    closed = !this->pairing_open_();
+    if (!closed)
+      this->pair_message_error_ = true;
+    if (closed) {
+      // answered below, after the lock is released
+    } else if (this->exchange_pending_ || this->status_ == Status::SIGNING_IN) {
       // already working on one
     } else if (!cqcore::parse_pasted_code(pasted, code, state)) {
       this->pair_message_ = "That does not look like a sign-in code. Copy the whole code Claude shows you and "
@@ -918,6 +967,8 @@ void ClaudeQuota::handleRequest(AsyncWebServerRequest *request) {
     } else if (!this->session_valid_) {
       this->pair_message_ = "That sign-in link has expired. Tap \"Sign in with Claude\" again and use the new code.";
     } else if (!state.empty() && !cqcore::safe_equals(state, this->session_state_)) {
+      // A bare code (no #state) is accepted: PKCE still binds it to this
+      // device's verifier, and the token request carries our own state.
       this->pair_message_ = "That code is from a different sign-in attempt (maybe an older tab). Tap \"Sign in "
                             "with Claude\" again and paste the new code.";
     } else {
@@ -932,6 +983,13 @@ void ClaudeQuota::handleRequest(AsyncWebServerRequest *request) {
   }
   wipe(pasted);
   wipe(code);
+  if (closed) {
+    this->send_page_(request, 403,
+                     "<p class='msg err'>Sign-in is closed because this display is already signed in. Hold the "
+                     "BOOT button for 3 seconds to open it again.</p>",
+                     false);
+    return;
+  }
   if (notify && this->worker_ != nullptr)
     xTaskNotifyGive(this->worker_);
   request->redirect("/");

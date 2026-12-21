@@ -70,7 +70,11 @@ wifi:
   # No credentials here: the first-boot hotspot's captive portal saves them.
   # With no SSID compiled in, ESPHome keys the saved network by a constant, so
   # it survives firmware updates.
-  ap: {}                         # open hotspot named after the device; only up while offline
+  # Open hotspot named after the device. With no saved Wi-Fi it starts at
+  # once; once set up, only after 10 min offline (default 90 s), to keep an
+  # open setup portal off the air during short router outages.
+  ap:
+    ap_timeout: 10min
   on_connect:
     - script.execute: render
   on_disconnect:
@@ -117,15 +121,7 @@ update:
     id: fw_update
     name: Firmware
     source: ${manifest_url}
-    update_interval: never        # checked from the interval below, between polls
-    on_update_available:
-      - lambda: id(claude).pause_for(600000);
-      - wait_until:
-          condition:
-            lambda: return !id(claude).busy();
-          timeout: 60s
-      - update.perform:
-          id: fw_update
+    update_interval: never        # checked and installed from the interval below
 
 button:
   - platform: factory_reset
@@ -434,6 +430,8 @@ interval:
   # (no PSRAM: one TLS session at a time).
   # Builds whose version contains "-dev" never check, so a USB test build is
   # not replaced by the latest release mid-test.
+  # Not from on_update_available: that fires only on a state change, so after
+  # one failed download it would never retry until a reboot.
   - interval: 6h
     startup_delay: 3min
     then:
@@ -443,12 +441,34 @@ interval:
           then:
             - logger.log: "Development build: skipping the firmware check"
           else:
-            - lambda: id(claude).pause_for(120000);
+            # Hold the usage worker for 15 min and wait until its current job
+            # ends: one TLS session at a time (no PSRAM).
+            - lambda: id(claude).pause_for(900000);
             - wait_until:
                 condition:
                   lambda: return !id(claude).busy();
-                timeout: 60s
-            - component.update: fw_update
+                timeout: 120s
+            - if:
+                condition:
+                  lambda: return !id(claude).busy();
+                then:
+                  - component.update: fw_update
+                  - wait_until:
+                      condition:
+                        lambda: return id(fw_update).state != update::UPDATE_STATE_UNKNOWN;
+                      timeout: 60s
+                  - delay: 30s           # the manifest fetch runs in its own task
+                  - if:
+                      condition:
+                        lambda: return id(fw_update).state == update::UPDATE_STATE_AVAILABLE;
+                      then:
+                        - update.perform:
+                            id: fw_update
+                      else:
+                        - lambda: id(claude).pause_for(0);
+                else:
+                  - logger.log: "Usage request still running; firmware check skipped this time"
+                  - lambda: id(claude).pause_for(0);
 
 # --------------------------------------------------------------------- UI --
 
