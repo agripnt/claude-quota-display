@@ -908,7 +908,10 @@ void ClaudeQuota::send_page_(AsyncWebServerRequest *request, int code, const std
   origin += host.has_value() ? host.value() : std::string("invalid");
   res->addHeader("Access-Control-Allow-Origin", origin.c_str());
   res->addHeader("Cache-Control", "no-store");
-  res->addHeader("Referrer-Policy", "no-referrer");
+  // Not "no-referrer": with it, browsers send "Origin: null" on form posts
+  // (Fetch spec), and ESPHome's origin guard then refuses /pair and /tz with a
+  // 403. "same-origin" still sends no referrer to other sites.
+  res->addHeader("Referrer-Policy", "same-origin");
   res->addHeader("X-Frame-Options", "DENY");
   res->addHeader("Content-Security-Policy",
                  "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");

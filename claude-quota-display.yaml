@@ -66,6 +66,9 @@ external_components:
 
 logger:
   level: ${log_level}
+  logs:
+    # The captive portal logs the saved Wi-Fi password at INFO.
+    captive_portal: WARN
 
 # No `api:` (no shared key, nothing to pair with Home Assistant), no
 # `web_server:` (would expose entities), no `ota: esphome` (unauthenticated
