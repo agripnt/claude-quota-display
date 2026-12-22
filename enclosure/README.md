@@ -12,6 +12,15 @@ Download them from the link above (and give the designer a boost if you like it)
 
 ![The display in the enclosure](../docs/images/display.jpg)
 
+The model in the slicer: the angled pocket the board presses into, with the
+USB-C cutout on the side, and the back with the `RST` pinhole for the reset
+button.
+
+<p>
+  <img src="enclosure-front.png" alt="Enclosure, front three-quarter view: angled pocket and USB-C cutout" width="48%">
+  <img src="enclosure-back.png" alt="Enclosure, rear view: RST pinhole on the top rim" width="48%">
+</p>
+
 ## Print settings that worked
 
 Printed on a Bambu Lab X1C with a 0.4 mm hardened-steel nozzle in Bambu PETG-CF.
