@@ -7,7 +7,11 @@ Assistant, computer or phone app once it is set up.
 
 ![The display in its stand: session 14 %, weekly 24 %, with reset countdowns](docs/images/display.jpg)
 
-ESPHome + LVGL on a Waveshare **ESP32-C6-Touch-LCD-1.47**.
+ESPHome + LVGL on a Waveshare **ESP32-C6-Touch-LCD-1.47**, sold as the
+"ESP32-C6 1.47inch Capacitive Touch Display Development Board, IPS Screen"
+(172×320, JD9853 display, AXS5106L touch). Get the touch version: the
+non-touch ESP32-C6-LCD-1.47 is a different board and is untested with this
+firmware.
 
 > **Status: v0.1.0, running on hardware.** Pairing, reboots, token rotation,
 > matching numbers and OTA are verified; re-pair, factory reset and the
