@@ -5,10 +5,13 @@ weekly limit for all models and the per-model weekly limits, each with a bar
 and a "resets in" countdown. It signs in to Claude itself and needs no Home
 Assistant, computer or phone app once it is set up.
 
+![The display in its stand: session 14 %, weekly 24 %, with reset countdowns](docs/images/display.jpg)
+
 ESPHome + LVGL on a Waveshare **ESP32-C6-Touch-LCD-1.47**.
 
-> **Status: compiles, host tests pass, not yet run on hardware.** See
-> [Verification](#verification) for what is and is not proven.
+> **Status: v0.1.0, running on hardware.** Pairing, reboots, token rotation,
+> matching numbers and OTA are verified; re-pair, factory reset and the
+> Wi-Fi-loss screens are not yet. See [Verification](#verification).
 
 ## Read this first: risks
 
