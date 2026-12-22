@@ -11,7 +11,8 @@ ESPHome + LVGL on a Waveshare **ESP32-C6-Touch-LCD-1.47**, sold as the
 "ESP32-C6 1.47inch Capacitive Touch Display Development Board, IPS Screen"
 (172×320, JD9853 display, AXS5106L touch). Get the touch version: the
 non-touch ESP32-C6-LCD-1.47 is a different board and is untested with this
-firmware.
+firmware. The stand in the photo is a 3D-printed enclosure by another designer; see
+[enclosure/](enclosure/README.md) for the link and print settings.
 
 > **Status: v0.1.0, running on hardware.** Pairing, reboots, token rotation,
 > matching numbers and OTA are verified; re-pair, factory reset and the
