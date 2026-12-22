@@ -442,6 +442,17 @@ script:
           value: !lambda "return (int) std::min(100.0f, std::max(0.0f, id(claude).row_pct(2)));"
           indicator:
             bg_color: !lambda return lv_color_hex(cqcore::pct_color(id(claude).row_pct(2), ${warn_pct}, ${crit_pct}));
+      # Accounts whose usage has no per-model weekly limits: hide the row
+      # instead of showing "Weekly model -- --%". Before the first usage
+      # arrives it stays, as "--" like the other rows.
+      - if:
+          condition:
+            lambda: |-
+              return !id(claude).has_row(2) && (id(claude).has_row(0) || id(claude).has_row(1));
+          then:
+            - lvgl.widget.hide: [lbl_model_name, lbl_model_pct, lbl_model_reset, bar_model]
+          else:
+            - lvgl.widget.show: [lbl_model_name, lbl_model_pct, lbl_model_reset, bar_model]
 
 interval:
   - interval: 30s

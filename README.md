@@ -1,7 +1,7 @@
 # Claude Quota Display
 
 A small desk display showing your Claude plan limits: the 5-hour session, the
-weekly limit for all models and the per-model weekly limits, each with a bar
+weekly limit for all models and any per-model weekly limits, each with a bar
 and a "resets in" countdown. It signs in to Claude itself and needs no Home
 Assistant, computer or phone app once it is set up.
 
